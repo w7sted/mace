@@ -1,0 +1,49 @@
+# ===== Мейс-рулетка: настройки =====
+
+min-players: 2            # минимум игроков для старта
+max-players: 16
+countdown-seconds: 20     # отсчёт до старта, когда набралось min-players
+round-seconds: 30         # длительность раунда после того, как булава выпала
+between-rounds-seconds: 4 # пауза между раундами
+spawn-ring-factor: 0.6    # игроки расставляются по кругу радиусом radius * это значение
+
+# true  - удар засчитывается, только если мейсер падает (smash-атака, fallDistance > 1.5)
+# false - засчитывается любой удар булавой
+require-smash: false
+
+# Сколько зарядов ветра получает мейсер в каждом модификаторе
+wind-charges:
+  normal: 1
+  assassin: 2
+  snowfall: 2
+  one-chance: 3
+  blindness: 2
+  cookie: 2
+  russian: 0
+  ice-rink: 2
+
+# Вес модификатора при случайном выборе (0 = выключен)
+modifiers:
+  normal: 30
+  assassin: 12
+  snowfall: 12
+  one-chance: 12
+  blindness: 12
+  cookie: 10
+  russian: 8
+  ice-rink: 12
+
+# Снегопад: сколько слоёв снега кладётся на арену (случайно от min до max)
+snow-layers-min: 1
+snow-layers-max: 4
+
+# Интересная игра: сколько секунд кликать по рычагу
+cookie-click-seconds: 10
+
+# Русская рулетка: шанс, что выпавший игрок погибает
+russian-kill-chance: 0.5
+
+# Команды победителю (от консоли). %player% - ник победителя. Пример:
+# win-commands:
+#   - "give %player% diamond 3"
+win-commands: []

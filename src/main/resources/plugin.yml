@@ -1,0 +1,17 @@
+name: MaceRoulette
+version: 1.0.0
+main: dev.maceroulette.MaceRoulette
+api-version: '1.21'
+description: Мейс-рулетка с модификаторами. Выбывание вместо смерти.
+commands:
+  mace:
+    description: Мейс-рулетка
+    aliases: [mr, maceroulette]
+    usage: /mace help
+permissions:
+  maceroulette.admin:
+    description: Настройка арен и управление играми
+    default: op
+  maceroulette.play:
+    description: Играть в мейс-рулетку
+    default: true
