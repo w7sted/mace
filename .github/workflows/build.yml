@@ -5,6 +5,9 @@ on:
     branches: [ "**" ]
   workflow_dispatch: {}
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,3 +29,13 @@ jobs:
         with:
           name: MaceRoulette-jar
           path: target/MaceRoulette-*.jar
+
+      - name: Commit jar into repo (dist/)
+        run: |
+          mkdir -p dist
+          cp target/MaceRoulette-*.jar dist/
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -f dist/*.jar
+          git commit -m "Build jar [skip ci]" || echo "no changes to commit"
+          git push
