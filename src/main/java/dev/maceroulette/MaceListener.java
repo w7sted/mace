@@ -1,5 +1,6 @@
 package dev.maceroulette;
 
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.WindCharge;
@@ -7,10 +8,13 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.projectiles.ProjectileSource;
@@ -40,7 +44,7 @@ public class MaceListener implements Listener {
         game.eliminateByMace(victim);
     }
 
-    /** На всякий случай гасим любой урон у игроков, пока они в раунде (например, падение, другие мобы). */
+    /** Гасим любой другой урон у игроков, пока они участвуют в игре (никто не умирает по-настоящему). */
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onAnyDamage(EntityDamageEvent e) {
         if (!(e.getEntity() instanceof Player p)) return;
@@ -68,7 +72,48 @@ public class MaceListener implements Listener {
         Player p = e.getPlayer();
         Game game = findGame(p);
         if (game == null || game.state != Game.State.LEVER) return;
+        if (!game.isOwnLever(p, e.getClickedBlock().getLocation())) {
+            e.setCancelled(true);
+            return;
+        }
         game.onLeverClick(p);
+    }
+
+    /** Заморозка во время ожидания/прокрутки + выбывание при падении за пределы арены. */
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onMove(PlayerMoveEvent e) {
+        Player p = e.getPlayer();
+        Game game = findGame(p);
+        if (game == null || e.getTo() == null) return;
+
+        if (game.alive.contains(p.getUniqueId())
+                && game.state != Game.State.WAITING
+                && game.state != Game.State.ENDING
+                && e.getTo().getY() < game.fallThresholdY()) {
+            game.eliminateFallen(p);
+            return;
+        }
+
+        if (game.freezesMovement()) {
+            Location from = e.getFrom();
+            Location to = e.getTo();
+            if (to.getX() != from.getX() || to.getY() != from.getY() || to.getZ() != from.getZ()) {
+                Location fixed = from.clone();
+                fixed.setYaw(to.getYaw());
+                fixed.setPitch(to.getPitch());
+                e.setTo(fixed);
+            }
+        }
+    }
+
+    @EventHandler
+    public void onBreak(BlockBreakEvent e) {
+        if (findGame(e.getPlayer()) != null) e.setCancelled(true);
+    }
+
+    @EventHandler
+    public void onPlace(BlockPlaceEvent e) {
+        if (findGame(e.getPlayer()) != null) e.setCancelled(true);
     }
 
     @EventHandler

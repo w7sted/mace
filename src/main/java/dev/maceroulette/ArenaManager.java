@@ -67,11 +67,7 @@ public class ArenaManager {
         arena.center = Pos.of(base.clone().add(0.5, 0, 0.5));
         arena.spec = Pos.of(base.clone().add(0.5, radius + 6, 0.5));
         arena.lobby = Pos.of(at);
-
-        // рычаг на бортике (север) для режима "Интересная игра"
-        Location leverSpot = base.clone().add(0, 1, -r);
-        leverSpot.getBlock().setType(Material.LEVER);
-        arena.lever = Pos.of(leverSpot.clone().add(0.5, 0, 0.5));
+        // рычаги для "Интересной игры" теперь личные и ставятся/убираются самой игрой на время раунда
 
         arenas.put(arena.name, arena);
         save();

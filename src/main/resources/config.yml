@@ -2,9 +2,10 @@
 
 min-players: 2            # минимум игроков для старта
 max-players: 16
-countdown-seconds: 20     # отсчёт до старта, когда набралось min-players
+waiting-seconds: 30       # ожидание игроков (заморожены) после набора min-players
+spin-seconds: 5           # прокрутка булавы (заморожены, летает предмет-булава)
 round-seconds: 30         # длительность раунда после того, как булава выпала
-between-rounds-seconds: 4 # пауза между раундами
+between-rounds-seconds: 3 # пауза между раундами ("Следующий раунд: N")
 spawn-ring-factor: 0.6    # игроки расставляются по кругу радиусом radius * это значение
 
 # true  - удар засчитывается, только если мейсер падает (smash-атака, fallDistance > 1.5)

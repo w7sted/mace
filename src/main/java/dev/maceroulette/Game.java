@@ -1,20 +1,25 @@
 package dev.maceroulette;
 
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.*;
-import org.bukkit.entity.ArmorStand;
+import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
+import org.bukkit.enchantments.Enchantment;
+import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.scheduler.BukkitTask;
+import org.bukkit.util.Vector;
 
 import java.util.*;
 
 public class Game {
 
-    public enum State { WAITING, COUNTDOWN, SPIN, LEVER, RUNNING, ENDING }
+    public enum State { WAITING, COUNTDOWN, SPIN, LEVER, RUNNING, BETWEEN, ENDING }
 
     public final MaceRoulette plugin;
     public final Arena arena;
@@ -26,14 +31,13 @@ public class Game {
     public UUID holder;
     public Modifier mode = Modifier.NORMAL;
 
-    private ArmorStand spinStand;
-    private BukkitTask tickTask;
-    private BukkitTask timerTask;
-    private BukkitTask extraTask;
-    private int countdown;
-    private int roundLeft;
+    private Item spinItem;
+    private BukkitTask mainTask;   // единый "тикающий" таймер текущей фазы
+    private BukkitTask extraTask;  // доп. задачи (рулетка, респаун частиц и т.п.)
+    private int phaseLeft;         // сколько секунд осталось в текущей фазе
 
     private final Map<UUID, Integer> cookieClicks = new HashMap<>();
+    private final Map<UUID, Location> personalLevers = new HashMap<>();
     private final Set<UUID> usedWindThisRound = new HashSet<>();
     private boolean landedHitThisRound;
 
@@ -56,7 +60,7 @@ public class Game {
         p.removePotionEffect(PotionEffectType.BLINDNESS);
         broadcast(ChatColor.YELLOW + p.getName() + ChatColor.GRAY + " присоединился (" + all.size() + "/" + plugin.cfg().getInt("min-players", 2) + "+)");
         if (all.size() >= plugin.cfg().getInt("min-players", 2) && state == State.WAITING) {
-            startCountdown();
+            startWaiting();
         }
         return true;
     }
@@ -70,7 +74,7 @@ public class Game {
             if (state == State.WAITING || state == State.COUNTDOWN) {
                 broadcast(ChatColor.GRAY + p.getName() + " вышел.");
                 if (all.size() < plugin.cfg().getInt("min-players", 2) && state == State.COUNTDOWN) {
-                    cancelCountdown();
+                    cancelWaiting();
                 }
             } else if (state != State.ENDING) {
                 checkWin();
@@ -90,80 +94,56 @@ public class Game {
         return l;
     }
 
-    // ================= Countdown + spin visual =================
+    // ================= Фаза 1: ожидание игроков (30 сек, заморозка) =================
 
-    private void startCountdown() {
+    private void startWaiting() {
         state = State.COUNTDOWN;
-        countdown = plugin.cfg().getInt("countdown-seconds", 20);
-        broadcast(ChatColor.GREEN + "Игра начнётся через " + countdown + " сек!");
-        spawnSpinStand();
-        tickTask = new BukkitRunnable() {
-            int t = 0;
+        phaseLeft = plugin.cfg().getInt("waiting-seconds", plugin.cfg().getInt("countdown-seconds", 30));
+        broadcast(ChatColor.GREEN + "Игра начнётся через " + phaseLeft + " сек!");
+        mainTask = new BukkitRunnable() {
             @Override public void run() {
-                t++;
-                spinTick();
-                if (t % 20 == 0) {
-                    countdown--;
-                    if (countdown <= 0) {
-                        beginRound();
-                        cancel();
-                        return;
-                    }
-                    if (countdown <= 5 || countdown % 5 == 0) {
-                        broadcast(ChatColor.YELLOW + "" + countdown + "...");
-                    }
+                actionBar(ChatColor.YELLOW + "Ожидание игроков: " + ChatColor.WHITE + phaseLeft + ChatColor.YELLOW + " сек.");
+                phaseLeft--;
+                if (phaseLeft < 0) {
+                    cancel();
+                    startSpin();
                 }
             }
-        }.runTaskTimer(plugin, 0L, 1L);
+        }.runTaskTimer(plugin, 0L, 20L);
     }
 
-    private void cancelCountdown() {
-        if (tickTask != null) tickTask.cancel();
-        removeSpinStand();
+    private void cancelWaiting() {
+        if (mainTask != null) mainTask.cancel();
         state = State.WAITING;
         broadcast(ChatColor.GRAY + "Недостаточно игроков, ожидание...");
     }
 
-    private void spawnSpinStand() {
-        Location c = arena.center.toLoc();
-        if (c == null) return;
-        Location at = c.clone().add(0, 1.2, 0);
-        spinStand = at.getWorld().spawn(at, ArmorStand.class, as -> {
-            as.setInvisible(true);
-            as.setMarker(false);
-            as.setSmall(true);
-            as.setGravity(false);
-            as.setBasePlate(false);
-            as.setCustomNameVisible(false);
-            as.getEquipment().setItemInMainHand(maceItem());
-            as.setArms(true);
-        });
-    }
+    // ================= Фаза 2: прокрутка булавы (5 сек, заморозка, парящий предмет) =================
 
-    private void spinTick() {
-        if (spinStand == null || spinStand.isDead()) return;
-        Location l = spinStand.getLocation();
-        l.setYaw(l.getYaw() + 18f);
-        spinStand.teleport(l);
-    }
-
-    private void removeSpinStand() {
-        if (spinStand != null) {
-            spinStand.remove();
-            spinStand = null;
-        }
-    }
-
-    // ================= Mode selection =================
-
-    private void beginRound() {
+    private void startSpin() {
         state = State.SPIN;
-        removeSpinStand();
         if (alive.isEmpty()) { end(null); return; }
 
         mode = pickMode();
         broadcast(ChatColor.LIGHT_PURPLE + "" + ChatColor.BOLD + "Режим: " + mode.title + ChatColor.RESET + ChatColor.GRAY + " - " + mode.description);
 
+        spawnSpinItem();
+        phaseLeft = plugin.cfg().getInt("spin-seconds", 5);
+        mainTask = new BukkitRunnable() {
+            @Override public void run() {
+                actionBar(ChatColor.AQUA + "Прокрутка булавы: " + ChatColor.WHITE + phaseLeft + ChatColor.AQUA + " сек.");
+                sprinkleParticles();
+                phaseLeft--;
+                if (phaseLeft < 0) {
+                    cancel();
+                    removeSpinItem();
+                    resolveSpin();
+                }
+            }
+        }.runTaskTimer(plugin, 0L, 20L);
+    }
+
+    private void resolveSpin() {
         switch (mode) {
             case SNOWFALL -> { plugin.arenas().scatterSnow(arena); startNormalFlow(); }
             case ICE_RINK -> { plugin.arenas().iceFloor(arena); startNormalFlow(); }
@@ -186,7 +166,35 @@ public class Game {
         return pool.get(new Random().nextInt(pool.size()));
     }
 
-    // ================= Normal / Assassin / Snowfall / Ice / Blindness / One-chance =================
+    private void spawnSpinItem() {
+        Location c = arena.center.toLoc();
+        if (c == null) return;
+        Location at = c.clone().add(0, 1.3, 0);
+        spinItem = at.getWorld().spawn(at, Item.class, it -> {
+            it.setItemStack(glintMace());
+            it.setGravity(false);
+            it.setPickupDelay(Integer.MAX_VALUE);
+            it.setUnlimitedLifetime(true);
+            it.setVelocity(new Vector(0, 0, 0));
+            it.setInvulnerable(true);
+            it.setWillAge(false);
+        });
+    }
+
+    private void sprinkleParticles() {
+        if (spinItem == null || spinItem.isDead()) return;
+        Location at = spinItem.getLocation();
+        at.getWorld().spawnParticle(Particle.ENCHANT, at, 12, 0.4, 0.4, 0.4, 1);
+    }
+
+    private void removeSpinItem() {
+        if (spinItem != null) {
+            spinItem.remove();
+            spinItem = null;
+        }
+    }
+
+    // ================= Обычный / Ассасин / Снегопад / Каток / Слепота / Один шанс =================
 
     private void startNormalFlow() {
         List<UUID> list = new ArrayList<>(alive);
@@ -205,35 +213,39 @@ public class Game {
         Player p = Bukkit.getPlayer(id);
         if (p == null) return;
         p.getInventory().clear();
-        p.getInventory().addItem(maceItem());
+        p.getInventory().addItem(glintMace());
         int charges = plugin.cfg().getInt("wind-charges." + mode.key, plugin.cfg().getInt("wind-charges.normal", 1));
         if (charges > 0) p.getInventory().addItem(new ItemStack(Material.WIND_CHARGE, charges));
         p.setGameMode(GameMode.ADVENTURE);
     }
 
-    private ItemStack maceItem() {
+    private ItemStack glintMace() {
         ItemStack it = new ItemStack(Material.MACE);
         ItemMeta m = it.getItemMeta();
         m.setDisplayName(ChatColor.RED + "Булава Рулетки");
+        m.addEnchant(Enchantment.UNBREAKING, 1, true);
+        m.addItemFlags(ItemFlag.HIDE_ENCHANTS);
         it.setItemMeta(m);
         return it;
     }
 
     private void runRound() {
         state = State.RUNNING;
-        roundLeft = plugin.cfg().getInt("round-seconds", 30);
+        phaseLeft = plugin.cfg().getInt("round-seconds", 30);
         usedWindThisRound.clear();
         landedHitThisRound = false;
         if (mode == Modifier.BLINDNESS) applyBlindness();
-        timerTask = new BukkitRunnable() {
+        mainTask = new BukkitRunnable() {
             @Override public void run() {
                 if (state != State.RUNNING) { cancel(); return; }
-                roundLeft--;
-                if (roundLeft <= 0) {
+                actionBar(ChatColor.GOLD + "Конец раунда: " + ChatColor.WHITE + phaseLeft + ChatColor.GOLD + " сек.");
+                phaseLeft--;
+                if (phaseLeft < 0) {
+                    cancel();
                     onRoundTimeout();
                 }
             }
-        }.runTaskTimer(plugin, 20L, 20L);
+        }.runTaskTimer(plugin, 0L, 20L);
     }
 
     private void applyBlindness() {
@@ -249,19 +261,37 @@ public class Game {
         if (mode == Modifier.ONE_CHANCE && holder != null && usedWindThisRound.contains(holder) && !landedHitThisRound) {
             Player hp = Bukkit.getPlayer(holder);
             broadcast(ChatColor.RED + (hp == null ? "Держатель" : hp.getName()) + ChatColor.GRAY + " использовал ветер и промазал мейсом - выбывает!");
-            if (hp != null) eliminate(hp, false);
+            if (hp != null) eliminate(hp, false, "промазал и поплатился");
+            if (state != State.ENDING) startBetween();
             return;
         }
         broadcast(ChatColor.GRAY + "Время вышло, булава переходит дальше...");
-        reroll();
+        startBetween();
     }
 
-    private void reroll() {
+    /** Короткая пауза между раундами перед передачей булавы. */
+    private void startBetween() {
         if (alive.size() <= 1) { checkWin(); return; }
         for (UUID id : alive) {
             Player p = Bukkit.getPlayer(id);
             if (p != null) p.removePotionEffect(PotionEffectType.BLINDNESS);
         }
+        state = State.BETWEEN;
+        phaseLeft = Math.max(1, plugin.cfg().getInt("between-rounds-seconds", 3));
+        mainTask = new BukkitRunnable() {
+            @Override public void run() {
+                actionBar(ChatColor.GRAY + "Следующий раунд: " + ChatColor.WHITE + phaseLeft + ChatColor.GRAY + " сек.");
+                phaseLeft--;
+                if (phaseLeft < 0) {
+                    cancel();
+                    reroll();
+                }
+            }
+        }.runTaskTimer(plugin, 0L, 20L);
+    }
+
+    private void reroll() {
+        if (alive.size() <= 1) { checkWin(); return; }
         List<UUID> list = new ArrayList<>(alive);
         list.remove(holder);
         if (list.isEmpty()) list = new ArrayList<>(alive);
@@ -278,35 +308,59 @@ public class Game {
     /** Вызывается слушателем при попадании булавой (засчитывается в "один шанс"). */
     public void eliminateByMace(Player victim) {
         landedHitThisRound = true;
-        eliminate(victim, true);
+        eliminate(victim, true, "выбит мейсом");
     }
 
-    // ================= Интересная игра (рычаг) =================
+    /** Вызывается слушателем, если игрок упал за пределы арены. */
+    public void eliminateFallen(Player victim) {
+        eliminate(victim, false, "упал с арены");
+    }
+
+    // ================= Интересная игра (личный рычаг у каждого) =================
 
     private void startCookiePhase() {
         state = State.LEVER;
         cookieClicks.clear();
-        for (UUID id : alive) cookieClicks.put(id, 0);
+        personalLevers.clear();
         int secs = plugin.cfg().getInt("cookie-click-seconds", 10);
-        broadcast(ChatColor.AQUA + "Кликайте по рычагу! У кого больше кликов за " + secs + " сек - получает булаву!");
-        extraTask = new BukkitRunnable() {
-            int t = secs;
+        broadcast(ChatColor.AQUA + "Кликайте по своему рычагу! У кого больше кликов за " + secs + " сек - получает булаву!");
+
+        for (UUID id : alive) {
+            cookieClicks.put(id, 0);
+            Player p = Bukkit.getPlayer(id);
+            if (p == null) continue;
+            Location spot = p.getLocation().getBlock().getLocation().add(0.5, 0, 0.5);
+            spot.getBlock().setType(Material.LEVER);
+            personalLevers.put(id, spot.getBlock().getLocation());
+        }
+
+        phaseLeft = secs;
+        mainTask = new BukkitRunnable() {
             @Override public void run() {
-                t--;
-                if (t <= 0) {
-                    resolveCookie();
+                actionBar(ChatColor.AQUA + "Кликай рычаг! " + ChatColor.WHITE + phaseLeft + ChatColor.AQUA + " сек.");
+                phaseLeft--;
+                if (phaseLeft < 0) {
                     cancel();
+                    resolveCookie();
                 }
             }
-        }.runTaskTimer(plugin, 20L, 20L);
+        }.runTaskTimer(plugin, 0L, 20L);
+    }
+
+    /** true, если клик пришёлся по собственному рычагу игрока (иначе игнорируем). */
+    public boolean isOwnLever(Player p, Location clicked) {
+        Location mine = personalLevers.get(p.getUniqueId());
+        return mine != null && mine.getBlockX() == clicked.getBlockX()
+                && mine.getBlockY() == clicked.getBlockY()
+                && mine.getBlockZ() == clicked.getBlockZ();
     }
 
     public void onLeverClick(Player p) {
         if (state != State.LEVER || !alive.contains(p.getUniqueId())) return;
         cookieClicks.merge(p.getUniqueId(), 1, Integer::sum);
-        Location from = arena.lever != null ? arena.lever.toLoc() : p.getLocation();
+        Location from = personalLevers.get(p.getUniqueId());
         if (from != null) {
-            org.bukkit.util.Vector dir = new org.bukkit.util.Vector(Math.random() - 0.5, 0.3, Math.random() - 0.5);
+            Vector dir = new Vector(Math.random() - 0.5, 0.3, Math.random() - 0.5);
             from.getWorld().spawn(from.clone().add(0, 0.6, 0), org.bukkit.entity.Snowball.class, sb -> {
                 sb.setShooter(p);
                 sb.setVelocity(dir.multiply(0.6));
@@ -316,6 +370,11 @@ public class Game {
 
     private void resolveCookie() {
         state = State.SPIN;
+        for (Location loc : personalLevers.values()) {
+            if (loc.getBlock().getType() == Material.LEVER) loc.getBlock().setType(Material.AIR);
+        }
+        personalLevers.clear();
+
         UUID best = null;
         int bestScore = -1;
         List<UUID> shuffled = new ArrayList<>(alive);
@@ -358,7 +417,7 @@ public class Game {
                 Player victim = Bukkit.getPlayer(candidate);
                 if (dead && victim != null && alive.contains(candidate)) {
                     broadcast(ChatColor.DARK_RED + "" + ChatColor.BOLD + "БАХ! " + victim.getName() + " выбывает!");
-                    eliminate(victim, false);
+                    eliminate(victim, false, "не повезло в рулетке");
                 } else {
                     broadcast(ChatColor.GREEN + "Щёлк... пронесло!");
                     new BukkitRunnable() {
@@ -369,9 +428,9 @@ public class Game {
         }.runTaskLater(plugin, 25L);
     }
 
-    // ================= Elimination / win / end =================
+    // ================= Выбывание / победа / конец =================
 
-    private void eliminate(Player victim, boolean byMace) {
+    private void eliminate(Player victim, boolean byMace, String reason) {
         if (!alive.contains(victim.getUniqueId())) return;
         alive.remove(victim.getUniqueId());
         Location loc = victim.getLocation();
@@ -381,8 +440,8 @@ public class Game {
         victim.setGameMode(GameMode.SPECTATOR);
         Location spec = arena.specLoc();
         if (spec != null) victim.teleport(spec);
-        victim.sendMessage(ChatColor.RED + "Ты выбыл! Ты в спектаторе.");
-        if (byMace) broadcast(ChatColor.GRAY + victim.getName() + " выбит мейсом.");
+        victim.sendMessage(ChatColor.RED + "Ты выбыл (" + reason + ")! Ты в спектаторе.");
+        broadcast(ChatColor.GRAY + victim.getName() + " выбыл: " + reason + ".");
         checkWin();
     }
 
@@ -396,10 +455,13 @@ public class Game {
 
     private void end(UUID winner) {
         state = State.ENDING;
-        if (timerTask != null) timerTask.cancel();
-        if (tickTask != null) tickTask.cancel();
+        if (mainTask != null) mainTask.cancel();
         if (extraTask != null) extraTask.cancel();
-        removeSpinStand();
+        removeSpinItem();
+        for (Location loc : personalLevers.values()) {
+            if (loc.getBlock().getType() == Material.LEVER) loc.getBlock().setType(Material.AIR);
+        }
+        personalLevers.clear();
         Player wp = winner == null ? null : Bukkit.getPlayer(winner);
         if (wp != null) {
             broadcast(ChatColor.GOLD + "" + ChatColor.BOLD + wp.getName() + " ПОБЕДИЛ в мейс-рулетке!");
@@ -440,7 +502,25 @@ public class Game {
         }
     }
 
+    private void actionBar(String legacyText) {
+        Component c = LegacyComponentSerializer.legacySection().deserialize(legacyText);
+        for (UUID id : all) {
+            Player p = Bukkit.getPlayer(id);
+            if (p != null) p.sendActionBar(c);
+        }
+    }
+
     public boolean isActive() {
         return state != State.WAITING;
+    }
+
+    /** Порог Y, ниже которого считаем, что игрок упал с арены. */
+    public double fallThresholdY() {
+        Location c = arena.center.toLoc();
+        return c == null ? Double.NEGATIVE_INFINITY : c.getY() - 4;
+    }
+
+    public boolean freezesMovement() {
+        return state == State.COUNTDOWN || state == State.SPIN;
     }
 }
